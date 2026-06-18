@@ -1,0 +1,81 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog
+        run: |
+          TAG=$(git describe --tags --abbrev=0 HEAD)
+          PREV=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -z "$PREV" ]; then
+            git log --no-merges --format="- %s (%an)" > CHANGELOG.txt
+          else
+            git log --no-merges --format="- %s (%an)" "$PREV..HEAD" > CHANGELOG.txt
+          fi
+          echo "CHANGELOG_BODY<<EOF" >> $GITHUB_ENV
+          cat CHANGELOG.txt >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+          echo "TAG_NAME=$TAG" >> $GITHUB_ENV
+
+      - name: Stage files
+        run: |
+          mkdir -p pkg/inc/plugins/opencollective
+          mkdir -p pkg/inc/tasks
+          mkdir -p pkg/inc/languages/english/admin
+          mkdir -p pkg/admin/modules/config
+
+          cp inc/plugins/opencollective.php       pkg/inc/plugins/
+          cp inc/plugins/opencollective/api.php    pkg/inc/plugins/opencollective/
+          cp inc/tasks/opencollective_groupsync.php pkg/inc/tasks/
+          cp inc/languages/english/opencollective.lang.php       pkg/inc/languages/english/
+          cp inc/languages/english/admin/opencollective.lang.php pkg/inc/languages/english/admin/
+          cp admin/modules/config/opencollective.php pkg/admin/modules/config/
+          cp README.md  pkg/
+          cp LICENSE    pkg/
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd pkg && find . -type f | sort | xargs sha256sum > ../SHA256SUMS
+
+      - name: Import GPG key
+        run: |
+          echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
+        env:
+          GPG_TTY: /dev/null
+
+      - name: Sign SHA256SUMS
+        run: |
+          if [ -n "${{ secrets.GPG_PASSPHRASE }}" ]; then
+            echo "${{ secrets.GPG_PASSPHRASE }}" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS
+          else
+            gpg --batch --yes --armor --detach-sign SHA256SUMS
+          fi
+        env:
+          GPG_TTY: /dev/null
+
+      - name: Create zip
+        run: |
+          cd pkg && zip -r ../open-collective-mybb-${{ env.TAG_NAME }}.zip .
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: ${{ env.TAG_NAME }}
+          body: ${{ env.CHANGELOG_BODY }}
+          files: |
+            open-collective-mybb-${{ env.TAG_NAME }}.zip
+            SHA256SUMS
+            SHA256SUMS.asc
